@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Song length from its title</title>
+<!-- Template: the notebook (section 9) fills in the model weights and scores where the double-underscore placeholders below appear. -->
+<style>
+  :root { --bg:#fafafa; --card:#fff; --text:#1c1c1e; --muted:#6b6b70; --accent:#3b6ea5; --accent2:#c07a2c;
+          --line:#e2e2e6; --bar:#cfe0f3; --bar2:#f0dcc2; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1b1b1d; --card:#252528; --text:#ececee; --muted:#9a9aa0; --accent:#7fb0e6; --accent2:#e0a45e;
+            --line:#3a3a3f; --bar:#34506e; --bar2:#6b4f2c; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:2rem 1rem; background:var(--bg); color:var(--text);
+         font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:760px; margin:0 auto; }
+  h1 { font-size:1.4rem; margin:0 0 .25rem; }
+  p.sub { color:var(--muted); margin:0 0 1.5rem; font-size:.95rem; }
+  .row { display:flex; gap:.5rem; }
+  input { flex:1; padding:.7rem .8rem; font-size:1rem; border:1px solid var(--line);
+          border-radius:8px; background:var(--card); color:var(--text); }
+  button { padding:.7rem 1.1rem; font-size:1rem; border:0; border-radius:8px;
+           background:var(--accent); color:#fff; cursor:pointer; }
+  #results { display:none; margin-top:1.5rem; grid-template-columns:1fr 1fr; gap:1rem; }
+  @media (max-width:600px) { #results { grid-template-columns:1fr; } }
+  .card { padding:1.1rem; background:var(--card); border:1px solid var(--line); border-radius:10px; }
+  .card h2 { margin:0 0 .6rem; font-size:.95rem; color:var(--muted); font-weight:600; }
+  .big { font-size:2.3rem; font-weight:600; line-height:1; }
+  .label { color:var(--muted); font-size:.82rem; margin-top:.3rem; }
+  .ci { margin-top:.9rem; font-size:1.05rem; }
+  .track { position:relative; height:12px; margin-top:.8rem; background:var(--line); border-radius:6px; }
+  .span { position:absolute; top:0; bottom:0; border-radius:6px; }
+  .dot { position:absolute; top:-3px; width:4px; height:18px; border-radius:2px; }
+  .ticks { display:flex; justify-content:space-between; color:var(--muted); font-size:.72rem; margin-top:.3rem; }
+  .note { margin-top:1.1rem; color:var(--muted); font-size:.85rem; line-height:1.45; }
+  code { font-size:.85rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Song length from its title</h1>
+  <p class="sub">Two models trained on a personal music library: ridge on character n-grams, and a small CNN trained from scratch.</p>
+
+  <div class="row">
+    <input id="title" type="text" placeholder="e.g. Love Story (Live)" autofocus>
+    <button id="go">Predict</button>
+  </div>
+
+  <div id="results">
+    <div class="card">
+      <h2>Ridge (constant spread)</h2>
+      <div class="big" id="r_med">-</div><div class="label">point estimate (median)</div>
+      <div class="ci"><strong id="r_int">-</strong> <span class="label">95% interval</span></div>
+      <div class="track"><div class="span" id="r_span" style="background:var(--bar)"></div><div class="dot" id="r_dot" style="background:var(--accent)"></div></div>
+      <div class="ticks"><span>0:00</span><span class="tmax"></span></div>
+    </div>
+    <div class="card">
+      <h2>Network (per-title spread)</h2>
+      <div class="big" id="n_med">-</div><div class="label">point estimate (median)</div>
+      <div class="ci"><strong id="n_int">-</strong> <span class="label">95% interval</span></div>
+      <div class="track"><div class="span" id="n_span" style="background:var(--bar2)"></div><div class="dot" id="n_dot" style="background:var(--accent2)"></div></div>
+      <div class="ticks"><span>0:00</span><span class="tmax"></span></div>
+    </div>
+  </div>
+  <div class="note" id="note"></div>
+
+  <p class="note">Titles are a weak predictor, so expect intervals of several minutes. On held-out titles, ridge was about __GAIN_RIDGE__
+  better than always guessing the median and the network about __GAIN_NET__ better. They mostly pick up formatting (brackets, numbers),
+  script, and series that recur in the training library, not the meaning of words like "Intro".</p>
+</main>
+
+<script>
+const R = __RIDGE__;
+const N = __NET__;
+
+// ---------- shared cleaning (same as the notebook's clean_title) ----------
+function clean(s) {
+  s = s.normalize("NFKC").toLowerCase();
+  let out = "";
+  for (const ch of s) {
+    if (/[\p{Cf}\p{Cc}]/u.test(ch)) continue;
+    const d = ch.normalize("NFKD");
+    out += (d.codePointAt(0) < 0x250) ? d.replace(/\p{M}/gu, "") : ch;
+  }
+  return out.split(/\s+/).filter(Boolean).join(" ");
+}
+
+// ---------- ridge ----------
+const rIndex = new Map(R.features.map((f, i) => [f, i]));
+function ngrams(text) {                       // sklearn analyzer="char_wb"
+  const out = [];
+  for (const word of text.split(" ").filter(Boolean)) {
+    const w = Array.from(" " + word + " "), L = w.length;
+    for (let n = 1; n <= R.ngram[1]; n++) {
+      let off = 0;
+      out.push(w.slice(0, n).join(""));
+      while (off + n < L) { off++; out.push(w.slice(off, off + n).join("")); }
+      if (off === 0) break;
+    }
+  }
+  return out;
+}
+function ridgePredict(t) {
+  const counts = new Map();
+  for (const g of ngrams(t)) { const j = rIndex.get(g); if (j !== undefined) counts.set(j, (counts.get(j) || 0) + 1); }
+  let norm = 0, dot = 0;
+  for (const [j, c] of counts) { const x = c * R.idf[j]; norm += x * x; dot += x * R.coef[j]; }
+  return [R.intercept + (norm > 0 ? dot / Math.sqrt(norm) : 0), R.sigma];
+}
+
+// ---------- network ----------
+const V = new Map(Object.entries(N.vocab));
+const act = (x, p) => ((1 + p[0]) * x + (1 - p[0]) * Math.sqrt(x * x + p[1] * p[1])) / 2;
+const isKanji = o => (o >= 0x4E00 && o <= 0x9FFF) || (o >= 0x3400 && o <= 0x4DBF);
+
+function netPredict(t) {
+  const ids = Array.from(t).slice(0, N.max_len).map(ch =>
+    V.has(ch) ? V.get(ch) : (isKanji(ch.codePointAt(0)) ? 2 : 1));
+  const n = ids.length, F = N.conv_b.length, E = N.emb[0].length;
+  const pooled = new Array(F).fill(-1e9);
+  for (let i = 0; i < n; i++) {               // only real characters, so padding is masked by construction
+    for (let f = 0; f < F; f++) {
+      let s = N.conv_b[f];
+      for (let k = 0; k < 3; k++) {
+        const p = i + k - 1;
+        if (p < 0 || p >= n) continue;        // zero padding at the edges
+        const row = N.emb[ids[p]];
+        for (let c = 0; c < E; c++) s += N.conv_w[f][c][k] * row[c];
+      }
+      const v = act(s, N.act_conv);
+      if (v > pooled[f]) pooled[f] = v;
+    }
+  }
+  const h = N.fc_b.map((b, j) => act(b + pooled.reduce((s, x, i) => s + x * N.fc_w[j][i], 0), N.act_fc));
+  const o = N.out_b.map((b, j) => b + h.reduce((s, x, i) => s + x * N.out_w[j][i], 0));
+  return [o[0], Math.exp(0.5 * Math.min(Math.max(o[1], -6), 4))];
+}
+
+// ---------- display ----------
+const fmt = s => { s = Math.round(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+
+function run() {
+  const t = clean(document.getElementById("title").value);
+  if (!t) return;
+  const res = { r: ridgePredict(t), n: netPredict(t) };
+  const q = {};
+  for (const k in res) {
+    const [mu, s] = res[k];
+    q[k] = { lo: Math.exp(mu - 1.96 * s), med: Math.exp(mu), hi: Math.exp(mu + 1.96 * s) };
+  }
+  const max = Math.max(q.r.hi, q.n.hi, 300) * 1.1;      // shared scale so the bars are comparable
+  const pct = x => (100 * x / max).toFixed(2) + "%";
+  for (const k in q) {
+    document.getElementById(k + "_med").textContent = fmt(q[k].med);
+    document.getElementById(k + "_int").textContent = fmt(q[k].lo) + " – " + fmt(q[k].hi);
+    const sp = document.getElementById(k + "_span");
+    sp.style.left = pct(q[k].lo); sp.style.width = (100 * (q[k].hi - q[k].lo) / max).toFixed(2) + "%";
+    document.getElementById(k + "_dot").style.left = pct(q[k].med);
+  }
+  document.querySelectorAll(".tmax").forEach(e => e.textContent = fmt(max));
+  document.getElementById("note").innerHTML = "Cleaned title: <code>" + t.replace(/</g, "&lt;") + "</code>";
+  document.getElementById("results").style.display = "grid";
+}
+document.getElementById("go").addEventListener("click", run);
+document.getElementById("title").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+</script>
+</body>
+</html>
